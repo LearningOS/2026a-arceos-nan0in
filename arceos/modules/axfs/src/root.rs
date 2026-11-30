@@ -137,7 +137,16 @@ impl VfsNodeOps for RootDirectory {
             if rest_path.is_empty() {
                 ax_err!(PermissionDenied) // cannot rename mount points
             } else {
-                fs.root_dir().rename(rest_path, dst_path)
+                self.lookup_mounted_fs(dst_path, |dst_fs, dst_rest| {
+                    if dst_rest.trim_matches('/').is_empty() {
+                        ax_err!(PermissionDenied)
+                    } else if !Arc::ptr_eq(&fs, &dst_fs) {
+                        ax_err!(Unsupported, "cross-filesystem rename")
+                    } else {
+                        // Both paths passed to a backend must be relative to that filesystem.
+                        fs.root_dir().rename(rest_path, dst_rest)
+                    }
+                })
             }
         })
     }
@@ -302,6 +311,11 @@ pub(crate) fn set_current_dir(path: &str) -> AxResult {
 }
 
 pub(crate) fn rename(old: &str, new: &str) -> AxResult {
+    // Never remove a destination before discovering that the source is absent.
+    lookup(None, old)?;
+    if absolute_path(old)? == absolute_path(new)? {
+        return Ok(());
+    }
     if parent_node_of(None, new).lookup(new).is_ok() {
         warn!("dst file already exist, now remove it");
         remove_file(None, new)?;

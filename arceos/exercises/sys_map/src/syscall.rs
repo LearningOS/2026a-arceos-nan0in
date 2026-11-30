@@ -1,13 +1,13 @@
 #![allow(dead_code)]
 
-use core::ffi::{c_void, c_char, c_int};
-use axhal::arch::TrapFrame;
-use axhal::trap::{register_trap_handler, SYSCALL};
+use arceos_posix_api as api;
 use axerrno::LinuxError;
+use axhal::arch::TrapFrame;
+use axhal::paging::MappingFlags;
+use axhal::trap::{register_trap_handler, SYSCALL};
 use axtask::current;
 use axtask::TaskExtRef;
-use axhal::paging::MappingFlags;
-use arceos_posix_api as api;
+use core::ffi::{c_char, c_int, c_void};
 
 const SYS_IOCTL: usize = 29;
 const SYS_OPENAT: usize = 56;
@@ -100,9 +100,14 @@ bitflags::bitflags! {
 fn handle_syscall(tf: &TrapFrame, syscall_num: usize) -> isize {
     ax_println!("handle_syscall [{}] ...", syscall_num);
     let ret = match syscall_num {
-         SYS_IOCTL => sys_ioctl(tf.arg0() as _, tf.arg1() as _, tf.arg2() as _) as _,
+        SYS_IOCTL => sys_ioctl(tf.arg0() as _, tf.arg1() as _, tf.arg2() as _) as _,
         SYS_SET_TID_ADDRESS => sys_set_tid_address(tf.arg0() as _),
-        SYS_OPENAT => sys_openat(tf.arg0() as _, tf.arg1() as _, tf.arg2() as _, tf.arg3() as _),
+        SYS_OPENAT => sys_openat(
+            tf.arg0() as _,
+            tf.arg1() as _,
+            tf.arg2() as _,
+            tf.arg3() as _,
+        ),
         SYS_CLOSE => sys_close(tf.arg0() as _),
         SYS_READ => sys_read(tf.arg0() as _, tf.arg1() as _, tf.arg2() as _),
         SYS_WRITE => sys_write(tf.arg0() as _, tf.arg1() as _, tf.arg2() as _),
@@ -110,11 +115,11 @@ fn handle_syscall(tf: &TrapFrame, syscall_num: usize) -> isize {
         SYS_EXIT_GROUP => {
             ax_println!("[SYS_EXIT_GROUP]: system is exiting ..");
             axtask::exit(tf.arg0() as _)
-        },
+        }
         SYS_EXIT => {
             ax_println!("[SYS_EXIT]: system is exiting ..");
             axtask::exit(tf.arg0() as _)
-        },
+        }
         SYS_MMAP => sys_mmap(
             tf.arg0() as _,
             tf.arg1() as _,
@@ -138,9 +143,82 @@ fn sys_mmap(
     prot: i32,
     flags: i32,
     fd: i32,
-    _offset: isize,
+    offset: isize,
 ) -> isize {
-    unimplemented!("no sys_mmap!");
+    use axhal::mem::{MemoryAddr, PAGE_SIZE_4K};
+    use memory_addr::VirtAddrRange;
+
+    syscall_body!(sys_mmap, {
+        let prot = MmapProt::from_bits(prot).ok_or(LinuxError::EINVAL)?;
+        let flags = MmapFlags::from_bits(flags).ok_or(LinuxError::EINVAL)?;
+        if length == 0 || offset < 0 || offset as usize % PAGE_SIZE_4K != 0 {
+            return Err(LinuxError::EINVAL);
+        }
+        if !flags.contains(MmapFlags::MAP_PRIVATE) || flags.contains(MmapFlags::MAP_SHARED) {
+            return Err(LinuxError::EOPNOTSUPP);
+        }
+        // Fixed replacement, no-access PTEs, and write-only mappings are not
+        // implemented by this small eager-mapping exercise.
+        if flags.contains(MmapFlags::MAP_FIXED) || prot.is_empty() {
+            return Err(LinuxError::EOPNOTSUPP);
+        }
+        if prot.contains(MmapProt::PROT_WRITE) && !prot.contains(MmapProt::PROT_READ) {
+            return Err(LinuxError::EOPNOTSUPP);
+        }
+        let size = length
+            .checked_add(PAGE_SIZE_4K - 1)
+            .ok_or(LinuxError::ENOMEM)?
+            & !(PAGE_SIZE_4K - 1);
+        let file = if flags.contains(MmapFlags::MAP_ANONYMOUS) {
+            None
+        } else {
+            let file = api::get_file_like(fd)?;
+            if file.stat()?.st_mode & 0o170000 != 0o100000 {
+                return Err(LinuxError::ENODEV);
+            }
+            Some(file)
+        };
+
+        let curr = current();
+        let mut aspace = curr.task_ext().aspace.lock();
+        let base = aspace.base().as_usize().max(PAGE_SIZE_4K);
+        let limit = VirtAddrRange::from_start_size(base.into(), aspace.end().as_usize() - base);
+        let hint = if addr.is_null() {
+            0x1000_0000
+        } else {
+            addr as usize & !(PAGE_SIZE_4K - 1)
+        };
+        let start = aspace
+            .find_free_area(hint.into(), size, limit)
+            .or_else(|| aspace.find_free_area(base.into(), size, limit))
+            .ok_or(LinuxError::ENOMEM)?;
+        aspace.map_alloc(start, size, prot.into(), true)?;
+
+        let populate = (|| -> axerrno::LinuxResult<()> {
+            if let Some(file) = file {
+                let mut buf = [0u8; PAGE_SIZE_4K];
+                let mut copied = 0;
+                while copied < length {
+                    let count = (length - copied).min(buf.len());
+                    let pos = (offset as u64)
+                        .checked_add(copied as u64)
+                        .ok_or(LinuxError::EINVAL)?;
+                    let n = file.read_at(pos, &mut buf[..count])?;
+                    if n == 0 {
+                        break;
+                    } // New physical pages were already zeroed.
+                    aspace.write(start + copied, &buf[..n])?;
+                    copied += n;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = populate {
+            aspace.unmap(start, size)?;
+            return Err(error);
+        }
+        Ok(start.as_usize())
+    })
 }
 
 fn sys_openat(dfd: c_int, fname: *const c_char, flags: c_int, mode: api::ctypes::mode_t) -> isize {

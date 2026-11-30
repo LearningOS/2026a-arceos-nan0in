@@ -4,6 +4,46 @@ use axfs_vfs::{VfsError, VfsNodeType, VfsResult};
 
 use crate::*;
 
+#[test]
+fn rename_preserves_node_and_checks_boundaries() {
+    let fs = RamFileSystem::new();
+    let root = fs.root_dir();
+    root.create("dir", VfsNodeType::Dir).unwrap();
+    root.create("other", VfsNodeType::Dir).unwrap();
+    root.create("dir/old", VfsNodeType::File).unwrap();
+    let original = root.clone().lookup("dir/old").unwrap();
+    original.write_at(0, b"hello").unwrap();
+    root.rename("dir/old", "dir/new").unwrap();
+    assert_eq!(
+        root.clone().lookup("dir/old").err(),
+        Some(VfsError::NotFound)
+    );
+    let renamed = root.clone().lookup("dir/new").unwrap();
+    assert!(Arc::ptr_eq(&original, &renamed));
+    let mut buf = [0; 5];
+    renamed.read_at(0, &mut buf).unwrap();
+    assert_eq!(&buf, b"hello");
+    assert_eq!(root.rename("dir/new", "dir/new"), Ok(()));
+    assert_eq!(
+        root.rename("dir/missing", "dir/missing"),
+        Err(VfsError::NotFound)
+    );
+    assert_eq!(
+        root.rename("dir/new", "other/new"),
+        Err(VfsError::Unsupported)
+    );
+    root.create("dir/existing", VfsNodeType::File).unwrap();
+    assert_eq!(
+        root.rename("dir/new", "dir/existing"),
+        Err(VfsError::AlreadyExists)
+    );
+    assert_eq!(
+        root.rename("dir/new", "dir/.."),
+        Err(VfsError::InvalidInput)
+    );
+    assert!(root.clone().lookup("dir/new").is_ok());
+}
+
 fn test_ramfs_ops(devfs: &RamFileSystem) -> VfsResult {
     const N: usize = 32;
     const N_HALF: usize = N / 2;

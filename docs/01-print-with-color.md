@@ -262,6 +262,15 @@ make run A=exercises/print_with_color/
 因此上述通过结果来自本机 QEMU，而不是镜像中的 QEMU `8.2.2`。尚未做课程容器复测，也未推送触发线上评测。
 后续不能把这项本地通过直接写成“线上已得 100 分”或“六题均已通过”。
 
+**后续线上验证（2026-11-30）：**提交 `26ae54d` 的
+[Actions 46386373565](https://github.com/LearningOS/2026a-arceos-nan0in/actions/runs/46386373565)
+确认第一题通过，并上传 **100/600**。上传日志返回 `OpenCamp accepted the score (result=1).`；
+`gh-pages` 的 `course-2078.json` 对应相同提交，且 `upload.status` 为 `accepted`。
+整体工作流因其余五题尚未完成而标红，上传任务本身成功。
+
+后来固定课程镜像已成功就绪，包含第一题在内的六题均已在干净快照中通过正式评分器的本地复测。
+此处保留最初的环境记录；最新全阶段验证入口见 [学习索引](LEARNING_INDEX.md)。
+
 本次原始日志保存在仓库的 `tmp/learning/01/`（已被 Git 忽略）：
 
 ```text

@@ -165,7 +165,44 @@ impl VfsNodeOps for DirNode {
         }
     }
 
+    fn rename(&self, src_path: &str, dst_path: &str) -> VfsResult {
+        let (src_parent, src_name) = split_parent(src_path)?;
+        let (dst_parent, dst_name) = split_parent(dst_path)?;
+        let this = self.this.upgrade().ok_or(VfsError::NotFound)?;
+        let src_dir = this.clone().lookup(src_parent)?;
+        let dst_dir = this.lookup(dst_parent)?;
+        // This exercise implements rename within one directory, not move.
+        if !Arc::ptr_eq(&src_dir, &dst_dir) {
+            return Err(VfsError::Unsupported);
+        }
+        let dir = src_dir
+            .as_any()
+            .downcast_ref::<DirNode>()
+            .ok_or(VfsError::NotADirectory)?;
+        let mut children = dir.children.write();
+        let node = children.get(src_name).cloned().ok_or(VfsError::NotFound)?;
+        if src_name == dst_name {
+            return Ok(());
+        }
+        if children.contains_key(dst_name) {
+            return Err(VfsError::AlreadyExists);
+        }
+        let new_name = String::from(dst_name);
+        children.remove(src_name);
+        children.insert(new_name, node);
+        Ok(())
+    }
+
     axfs_vfs::impl_vfs_dir_default! {}
+}
+
+fn split_parent(path: &str) -> VfsResult<(&str, &str)> {
+    let path = path.trim_start_matches('/');
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(VfsError::InvalidInput);
+    }
+    Ok((parent, name))
 }
 
 fn split_path(path: &str) -> (&str, Option<&str>) {
